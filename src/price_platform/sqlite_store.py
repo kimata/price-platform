@@ -62,6 +62,9 @@ class MigrationRunner:
                 "INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)",
                 (migration.name, clock.now().isoformat()),
             )
+            # NOTE: ロックを保持している間に適用記録を確定させる。未コミットのままロックを
+            # 手放すと、待っていた側から記録が見えず、同じマイグレーションを再実行してしまう。
+            conn.commit()
             logger.info("Applied migration %s", migration.name)
             applied_now.append(migration.name)
         return tuple(applied_now)

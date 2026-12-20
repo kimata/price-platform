@@ -302,6 +302,8 @@ def test_migration_runner_applies_each_migration_once_under_concurrency(tmp_path
         try:
             barrier.wait()
             results.append(runner.apply(conn))
+            # 呼び出し側が後続処理（スキーマメタデータの記録等）を終えてからコミットする状況を再現する
+            time.sleep(0.3)
             conn.commit()
         except BaseException as exc:
             errors.append(exc)
