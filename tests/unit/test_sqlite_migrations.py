@@ -273,3 +273,52 @@ def test_metrics_db_migrates_old_crawl_sessions_table(tmp_path: pathlib.Path) ->
 
     # 書き込み側 API が OperationalError にならない
     assert db.increment_round_count(1) == 1
+
+
+def test_migration_runner_applies_each_migration_once_under_concurrency(tmp_path: pathlib.Path) -> None:
+    """同時に起動した複数の実行主体が、同じマイグレーションを二重適用・衝突させない。"""
+    import threading
+    import time
+
+    from price_platform.sqlite_store import Migration, MigrationRunner
+
+    db_path = tmp_path / "concurrent.db"
+    with sqlite3.connect(db_path) as setup_conn:
+        setup_conn.execute("CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT)")
+
+    def _slow_migration(conn: sqlite3.Connection) -> None:
+        # 適用済み確認から記録までの間に他方が割り込める時間を作る
+        conn.execute("INSERT INTO runs DEFAULT VALUES")
+        conn.commit()
+        time.sleep(0.3)
+
+    runner = MigrationRunner((Migration(name="slow-data-migration", apply=_slow_migration),))
+    barrier = threading.Barrier(2)
+    results: list[tuple[str, ...]] = []
+    errors: list[BaseException] = []
+
+    def _worker() -> None:
+        conn = sqlite3.connect(db_path, timeout=30)
+        try:
+            barrier.wait()
+            results.append(runner.apply(conn))
+            conn.commit()
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            conn.close()
+
+    threads = [threading.Thread(target=_worker) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    with sqlite3.connect(db_path) as conn:
+        run_count = conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+        applied = [row[0] for row in conn.execute("SELECT name FROM schema_migrations").fetchall()]
+
+    assert errors == []
+    assert run_count == 1
+    assert applied == ["slow-data-migration"]
+    assert sorted(results) == [(), ("slow-data-migration",)]
