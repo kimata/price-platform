@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from abc import abstractmethod
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, cast
 
 import my_lib.browser
 import my_lib.store.flea_market
@@ -86,6 +86,10 @@ class FleaMarketPipelineMixin[ProductT: _HasNameAndId, ScrapedPriceT: _HasPrice]
 
     # 基準価格に対する上限比
     suspicious_price_ratio_max: float = DEFAULT_SUSPICIOUS_PRICE_RATIO_MAX
+
+    # 検索結果はその製品の出品すべてを表す (検索に失敗したときは例外を送出する)。
+    # 返さなかった出品は現在価格から削除される (SharedBaseFetcher.RESULT_IS_EXHAUSTIVE)。
+    RESULT_IS_EXHAUSTIVE: ClassVar[bool] = True
 
     # BaseFetcher 側が提供するメンバー (型チェック用の宣言)
     MAX_SEARCH_RESULTS: int

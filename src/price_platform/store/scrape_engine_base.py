@@ -19,13 +19,14 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
 import my_lib.platform.config
 import my_lib.platform.time
 
 from .flea_market_pipeline import FleaMarketPipelineMixin
+from .observation import AbsenceScope
 from .scrape_retry import run_scrape_with_retry
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,13 @@ class ScrapeResult:
     """スクレイピング結果。
 
     store は各アプリの StoreType enum、prices は各アプリの ScrapedPrice。
+
+    取得結果は次の 3 通りを区別する (販売中データの場合):
+
+    - 価格あり: prices に価格が入っている
+    - 販売なし: absence に、販売していないことを確認できた範囲を指定する
+    - 不明: success=False (取得失敗)、または absence 未指定で prices が空
+      (判定できなかった)。前回の現在価格を保持する
     """
 
     product_id: str
@@ -63,6 +71,8 @@ class ScrapeResult:
     is_last_store_for_product: bool = False
     # 売却済みデータかどうか
     is_sold: bool = False
+    # 販売していないことを確認できた範囲 (success=True のときだけ意味を持つ)
+    absence: AbsenceScope = field(default_factory=AbsenceScope.unknown)
 
 
 class ScrapeInterruptedError(Exception):
@@ -82,7 +92,7 @@ class BaseScrapeEngine(ABC):
     - ストア集合 ClassVar (WEBDRIVER_STORES / TRUSTED_STORES / FILTERED_STORES /
       FLEA_MARKET_STORES / REFERENCE_PRICE_STORES)
     - amazon_store / dummy_store プロパティ
-    - _make_pool() / _make_result() / _scrape_item() / _is_item_applicable()
+    - _make_pool() / _scrape_item() / _is_item_applicable()
     - フック: _item_pool_key / _metrics_item_key / _shuffle_items /
       _before_amazon_batch (任意)
     """
@@ -132,21 +142,6 @@ class BaseScrapeEngine(ABC):
     @abstractmethod
     def _make_pool(self) -> Any:
         """アプリの WebDriverPool を生成する。"""
-        ...
-
-    @abstractmethod
-    def _make_result(
-        self,
-        *,
-        product_id: str,
-        store: Any,
-        prices: list[Any],
-        success: bool,
-        error_message: str | None = None,
-        is_last_store_for_product: bool = False,
-        is_sold: bool = False,
-    ) -> Any:
-        """アプリの ScrapeResult を生成する。"""
         ...
 
     @abstractmethod
@@ -317,7 +312,7 @@ class BaseScrapeEngine(ABC):
                 item_results[-1] = replace(item_results[-1], is_last_store_for_product=True)
             else:
                 item_results.append(
-                    self._make_result(
+                    ScrapeResult(
                         product_id=item.id,
                         store=self.dummy_store,
                         prices=[],
@@ -395,7 +390,7 @@ class BaseScrapeEngine(ABC):
         for item in items_with_asin:
             prices = price_map.get(item.name, [])
             results.append(
-                self._make_result(
+                ScrapeResult(
                     product_id=item.id,
                     store=self.amazon_store,
                     prices=prices,
@@ -450,13 +445,26 @@ class BaseScrapeEngine(ABC):
             else None,
         )
 
-        return self._make_result(
+        return ScrapeResult(
             product_id=item.id,
             store=store_type,
             prices=outcome.prices,
             success=outcome.success,
             error_message=outcome.error_message,
+            absence=self._absence_of(fetcher, success=outcome.success),
         )
+
+    @staticmethod
+    def _absence_of(fetcher: Any, *, success: bool) -> AbsenceScope:
+        """フェッチャーの取得結果から「販売なし」を確認できた範囲を決める。
+
+        結果が製品×ストアの出品すべてを表すと宣言しているフェッチャー
+        (SharedBaseFetcher.RESULT_IS_EXHAUSTIVE) が成功したときだけ、
+        結果に含まれない現在価格を「販売なし」として扱う。
+        """
+        if success and getattr(fetcher, "RESULT_IS_EXHAUSTIVE", False):
+            return AbsenceScope.whole()
+        return AbsenceScope.unknown()
 
     def _checkpoint(self) -> None:
         """liveness / heartbeat を更新する。
@@ -518,7 +526,7 @@ class BaseScrapeEngine(ABC):
             on_success=void(lambda: pool.notify_success(maker)),
         )
 
-        return self._make_result(
+        return ScrapeResult(
             product_id=item.id,
             store=store_type,
             prices=outcome.prices,
@@ -585,10 +593,10 @@ class BaseScrapeEngine(ABC):
         return result
 
     def _get_historical_reference_price(self, item_name: str) -> int | None:
-        """price_store から過去の信頼ストア価格の最安値を取得する。"""
+        """price_store から、信頼ストアで最後に取得できた価格の最安値を取得する。"""
         if self._price_store is None:
             return None
-        return self._price_store.get_lowest_price_by_stores(
+        return self._price_store.get_last_known_price_by_stores(
             item_name,
             self.REFERENCE_PRICE_STORES,
         )

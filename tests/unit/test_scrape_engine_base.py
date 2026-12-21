@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
-from price_platform.store.scrape_engine_base import BaseScrapeEngine, ScrapeResult
+from price_platform.store.observation import AbsenceScope
+from price_platform.store.scrape_engine_base import BaseScrapeEngine
 
 
 class Store(enum.Enum):
@@ -96,9 +97,6 @@ class SampleEngine(BaseScrapeEngine):
 
     def _make_pool(self):
         return self.pool
-
-    def _make_result(self, **kwargs):
-        return ScrapeResult(**kwargs)
 
     def _is_item_applicable(self, item, store_type):
         return True
@@ -231,6 +229,47 @@ class TestRetry:
         assert result.prices == [FakePrice(300)]
 
 
+class TestAbsence:
+    """取得結果が「販売なし」を表すのは、フェッチャーが宣言し、かつ成功したときだけ。"""
+
+    def test_default_fetcher_does_not_confirm_absence(self):
+        engine = SampleEngine(config=None)
+        result = engine._scrape_with_retry(_make_item("A"), Store.YAHOO, FakeFetcher(), None)
+        assert result.success
+        assert result.prices == []
+        assert not result.absence
+
+    def test_exhaustive_fetcher_confirms_absence_on_success(self):
+        class ExhaustiveFetcher(FakeFetcher):
+            RESULT_IS_EXHAUSTIVE = True
+
+        engine = SampleEngine(config=None)
+        result = engine._scrape_with_retry(_make_item("A"), Store.YAHOO, ExhaustiveFetcher(), None)
+        assert result.success
+        assert result.absence == AbsenceScope.whole()
+
+    def test_failed_scrape_never_confirms_absence(self, monkeypatch):
+        class FailingFetcher(FakeFetcher):
+            RESULT_IS_EXHAUSTIVE = True
+
+            def scrape(self, item):
+                raise RuntimeError("boom")
+
+        monkeypatch.setattr("price_platform.store.scrape_engine_base.ERROR_RETRY_DELAY", 0.0)
+        engine = SampleEngine(config=None)
+        result = engine._scrape_with_retry(_make_item("A"), Store.YAHOO, FailingFetcher(), None)
+        assert not result.success
+        assert not result.absence
+
+    def test_amazon_batch_miss_is_unknown(self):
+        engine = SampleEngine(config=None)
+        engine.set_fetchers({Store.AMAZON: FakeFetcher(per_item={"A": [FakePrice(999)]})})
+        results = {r.product_id: r for r in engine.scrape_all([_make_item("A"), _make_item("B")])}
+        assert results["id-B"].success
+        assert results["id-B"].prices == []
+        assert not results["id-B"].absence
+
+
 class TestHooks:
     def test_shuffle_hook_used(self):
         order: list[str] = []
@@ -263,7 +302,9 @@ class TestHooks:
         assert engine._price_threshold == {}
 
     def test_historical_reference_price(self):
-        store = SimpleNamespace(get_lowest_price_by_stores=lambda name, stores: 4200 if name == "A" else None)
+        store = SimpleNamespace(
+            get_last_known_price_by_stores=lambda name, stores: 4200 if name == "A" else None
+        )
         engine = SampleEngine(config=None, price_store=store)
         assert engine._get_historical_reference_price("A") == 4200
         assert engine._get_historical_reference_price("Z") is None

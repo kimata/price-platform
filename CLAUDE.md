@@ -38,6 +38,23 @@ src/price_platform/
                     # sqlite_store.py (共有 SQLite 基盤), social_posts.py, cli.py など
 ```
 
+### 現在価格の不変条件 (store)
+
+現在価格テーブル (`current_prices`) には「いま販売されている価格」だけを入れる。
+この条件は書き込み側で守り、参照側 (API・イベント検出・統計) には鮮度の判定を持ち込まない。
+
+| モジュール                    | 役割                                                                                                                                                                          |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `store/observation.py`        | 取得結果の 3 値 (価格あり / 販売なし / 不明) を表す `AbsenceScope`・`PriceObservation`                                                                                        |
+| `store/scrape_engine_base.py` | `ScrapeResult.absence` に「販売なしを確認できた範囲」を載せる。フェッチャーが `RESULT_IS_EXHAUSTIVE = True` を宣言し、かつ成功したときだけ製品×ストア全体を「販売なし」とする |
+| `store/result_ingest.py`      | `ScrapeResultIngestor`: 結果 → 保存 → イベント検出の共通ループ。更新・削除・保持の規則はここだけに置く                                                                        |
+| `store/price_store_base.py`   | `save_observations()` (反映の入口) と `expire_current_prices()` (更新が止まった行の失効)                                                                                      |
+
+- 何も宣言しなければ「不明」として扱われ、現在価格は消えない (安全側)。消えるのは有効期間を過ぎたとき
+- `RESULT_IS_EXHAUSTIVE = True` のフェッチャーは、取得失敗・判定不能のときに空リストを返してはならない
+  (例外を送出する。判定不能には `ScrapeInconclusiveError` を使う)
+- variant を持たないアプリは `BasePriceStore.VARIANT_COLUMN = None` とする
+
 ## リポジトリとデプロイ
 
 - プライマリリポジトリは GitLab (`gitlab.green-rabbit.net`)。push すると GitHub (`github.com/kimata/price-platform`) に自動同期される。

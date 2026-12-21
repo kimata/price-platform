@@ -525,6 +525,13 @@ class SharedBaseFetcher[ProductT: _HasName, ScrapedPriceT: _HasPrice, ConfigT: F
     store_type: StoreT
     MAX_SEARCH_RESULTS = 20
 
+    #: scrape() が例外なく返した結果が、その製品×ストアの出品すべてを表すか。
+    #: True のフェッチャーが返さなかった価格は「販売していない」と確認できたものとして
+    #: 現在価格から削除される (空リストなら製品×ストアの現在価格がすべて消える)。
+    #: True にするフェッチャーは、取得に失敗した・判定できなかった場合に空リストを
+    #: 返してはならない (例外を送出する)。既定の False では現在価格を保持する。
+    RESULT_IS_EXHAUSTIVE: ClassVar[bool] = False
+
     def __init__(self, config: ConfigT, *, webdriver_profile_name: str) -> None:
         self.config: ConfigT = config
         self._webdriver_profile_name = webdriver_profile_name
