@@ -10,7 +10,7 @@ dependencies = [
     "docopt-ng>=0.9.0",
     "flask>=3.0.0",
     "flask-cors>=6.0.0",
-    "my-lib @ git+https://github.com/kimata/my-py-lib@a8155ad81a0bf8d1b7c1d8710225c378d7f556b8",
+    "my-lib @ git+https://github.com/kimata/my-py-lib@1e9b69a2e076233697a2a0492a39930df19fad95",
     "patchright>=1.62.0",
     "PyJWT>=2.8.0",
     "requests>=2.32.0",
